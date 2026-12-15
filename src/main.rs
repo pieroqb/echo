@@ -31,14 +31,7 @@ enum Commands {
         /// URL of the audio source
         url: String,
     },
-
-    /// Tag and rename an existing audio file
-    Tag {
-        /// Path to the existing audio file
-        path: PathBuf,
-    },
 }
-
 fn main() -> Result<()> {
     let started = Instant::now();
     let args = Args::parse();
@@ -58,9 +51,6 @@ fn main() -> Result<()> {
                 download_started.elapsed().as_secs_f64()
             );
 
-            tag(&path, &root)?;
-        }
-        Commands::Tag { path } => {
             tag(&path, &root)?;
         }
     }
@@ -123,11 +113,7 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
 
     let title = preserve_title_capitalization(&before.title, &after.title);
 
-    if title != after.title {
-        TrackMetadata::set_title(path, &title)?;
-    }
-
-    TrackMetadata::normalize_artists(path)?;
+    TrackMetadata::normalize_metadata(path, &title)?;
 
     after = TrackMetadata::read(path)?;
 
@@ -161,11 +147,17 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
     Ok(())
 }
 
-fn try_apply_artwork(path: &Path, artwork: Vec<u8>) {
-    match TrackMetadata::apply_artwork(path, artwork) {
-        Ok(()) => println!("Artwork updated successfully."),
-        Err(error) => println!("Artwork update failed: {error}"),
+fn try_apply_artwork(path: &Path, artwork: Vec<u8>) -> Result<()> {
+    if !artwork.starts_with(&[0xFF, 0xD8, 0xFF]) {
+        println!("Artwork update skipped: invalid JPEG signature.");
+        return Ok(());
     }
+
+    TrackMetadata::apply_artwork(path, artwork)?;
+
+    println!("Artwork updated successfully.");
+
+    Ok(())
 }
 
 fn try_itunes(path: &Path, metadata: &TrackMetadata) -> Result<bool> {
@@ -193,7 +185,7 @@ fn try_itunes(path: &Path, metadata: &TrackMetadata) -> Result<bool> {
 
     if let Some(url) = &track.artwork_url {
         match itunes.fetch_artwork(url) {
-            Ok(artwork) => try_apply_artwork(path, artwork),
+            Ok(artwork) => try_apply_artwork(path, artwork)?,
             Err(error) => {
                 println!("Artwork retrieval failed: {error}");
             }

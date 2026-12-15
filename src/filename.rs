@@ -36,6 +36,9 @@ fn sanitize(title: &str) -> String {
             | "COM7"
             | "COM8"
             | "COM9"
+            | "COM¹"
+            | "COM²"
+            | "COM³"
             | "LPT1"
             | "LPT2"
             | "LPT3"
@@ -45,6 +48,9 @@ fn sanitize(title: &str) -> String {
             | "LPT7"
             | "LPT8"
             | "LPT9"
+            | "LPT¹"
+            | "LPT²"
+            | "LPT³"
     );
 
     if reserved {

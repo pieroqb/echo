@@ -45,7 +45,15 @@ impl Downloader {
         let mut downloaded_path = None;
 
         for line in reader.lines() {
-            let line = line?;
+            let line = match line {
+                Ok(line) => line,
+                Err(error) => {
+                    let _ = child.kill();
+                    let _ = child.wait();
+
+                    return Err(error.into());
+                }
+            };
 
             if let Some(path) = line.strip_prefix("ECHO_FILEPATH:") {
                 downloaded_path = Some(PathBuf::from(path.trim()));

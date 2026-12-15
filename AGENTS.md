@@ -17,7 +17,7 @@ The application currently targets Windows.
 The application is functional. Its main workflows have been
 implemented and tested successfully.
 
-The next development phase is focused on code quality,
+The current development phase is focused on code quality,
 maintainability, performance, and idiomatic Rust rather than
 introducing new features.
 
@@ -33,6 +33,7 @@ introducing new features.
 - unicode-normalization: Unicode normalization
 - yt-dlp: audio downloading
 - FFmpeg: audio processing
+- Deno: JavaScript runtime for yt-dlp
 - MusicBrainz Picard: primary metadata and artwork provider
 - iTunes Search API: secondary metadata and artwork provider
 
@@ -68,16 +69,19 @@ Download and automatically tag an audio file:
 
     echo.exe download "<URL>"
 
-Tag and rename an existing M4A file:
-
-    echo.exe tag "<PATH>"
+The download command executes the complete download-and-tag
+pipeline. Standalone tagging of existing files is intentionally
+unsupported. The internal tag() function remains part of the
+download pipeline.
 
 Display available commands:
 
     echo.exe --help
 
 During development, commands can also be executed using
-cargo run.
+cargo run:
+
+    cargo run -- download "<URL>"
 
 ## Processing Pipeline
 
@@ -98,6 +102,10 @@ Do not replace this mechanism with parsing ordinary yt-dlp
 console output. Previous implementations encountered issues
 with progress output and carriage returns on Windows.
 
+If reading stdout fails, attempt to terminate and wait for
+the yt-dlp child process while preserving the original error.
+Process-tree management is outside the current scope.
+
 ### Metadata Matching
 
 Metadata providers are attempted in the following order:
@@ -107,8 +115,15 @@ Metadata providers are attempted in the following order:
 3. iTunes Search API
 4. Single fallback
 
-A successful MusicBrainz match is currently identified by
-the presence of a MusicBrainz recording ID.
+A successful MusicBrainz match is inferred from the presence
+of a nonempty MusicBrainz recording ID after Picard execution.
+Empty and whitespace-only IDs are treated as absent.
+
+This assumes newly downloaded files do not already contain
+a valid recording ID. An existing ID is not proof of a new
+match, but retagging existing files is outside the intended
+scope. Do not clear existing IDs or require IDs to change
+between matching attempts.
 
 The iTunes API is only queried when both MusicBrainz
 matching methods fail.
@@ -158,7 +173,11 @@ For example:
 - Aexcit -> AEXCIT
 
 Title capitalization preservation also handles punctuation
-differences between the original and matched titles.
+differences between the original and matched titles while
+retaining matched punctuation. Compare lowercase words using
+NFC normalization, including when comparing album and title
+for capitalization updates. Normalize comparison keys without
+requiring the resulting stored title to be rewritten into NFC.
 
 Do not apply generic title-case transformations because
 they can alter intentional artist and song stylization.
@@ -317,8 +336,11 @@ available in the desired JPEG format and resolution.
 
 Avoid unnecessary image conversion or recompression.
 
-Artwork retrieval failures should preserve existing artwork
-and should not invalidate successful metadata matching.
+Artwork retrieval failures and invalid JPEG signatures should
+preserve existing artwork and should not invalidate successful
+metadata matching. Local metadata read and write failures during
+artwork embedding must propagate rather than be treated as
+recoverable provider failures.
 
 Artwork must only be permanently embedded when its use is
 permitted. Personal use does not automatically override
@@ -351,7 +373,8 @@ The final filename is based on the resulting song title.
 Filename handling must:
 
 - Remove or replace invalid Windows filename characters.
-- Handle reserved Windows filenames.
+- Handle reserved Windows filenames, including COM and LPT
+  names ending in superscript digits ¹, ², and ³.
 - Support case-only filename changes.
 - Avoid overwriting existing files.
 - Handle Unicode correctly.
@@ -376,8 +399,17 @@ the running executable.
 The application should not depend on being launched from
 its own directory.
 
-Relative user-provided file paths should still be resolved
-relative to the terminal's working directory.
+The yt-dlp subprocess working directory is explicitly set
+to the application directory. Its configuration uses:
+
+- Music output directory: ./Music
+- FFmpeg location: .
+- Deno executable: ./deno.exe
+
+These paths rely on the subprocess working directory. Do not
+introduce hardcoded installation paths or remove the working
+directory configuration. Verify relocation and invocation
+from a different working directory.
 
 Expected external files include:
 
@@ -385,6 +417,7 @@ Expected external files include:
 - yt-dlp.conf
 - ffmpeg.exe
 - ffprobe.exe
+- deno.exe
 - MusicBrainz-Picard-3.0.6.exe
 
 External binaries are not committed to the repository.
@@ -400,6 +433,7 @@ Recoverable failures include:
 - iTunes network or API errors.
 - Missing artwork.
 - Artwork retrieval errors.
+- Invalid JPEG signatures.
 
 These should not prevent the application from completing
 the remaining processing stages.
@@ -407,9 +441,8 @@ the remaining processing stages.
 Metadata-writing failures, unexpected duration changes,
 and unsafe filename collisions should propagate errors.
 
-The current artwork helper treats all artwork errors as
-non-fatal, including writing errors. This distinction
-may warrant improvement.
+Local file read and write errors during artwork embedding
+are fatal, even when metadata matching has succeeded.
 
 ## Performance Preferences
 
@@ -430,15 +463,11 @@ requirements justify additional complexity.
 
 ## Testing
 
-The project includes unit and integration-style tests.
+Temporary diagnostic and exploratory tests are not retained.
+Functional validation is performed manually using the complete
+download-and-tag pipeline with authorized audio sources.
 
-Some tests require network access or local audio fixtures
-that are not committed to the repository.
-
-Network-dependent tests are generally marked as ignored
-and can be executed explicitly.
-
-Representative regression cases include:
+Representative manual regression cases include:
 
 - La Jumpa: single release selection and capitalization.
 - Del Mar: MusicBrainz matching and artwork.
@@ -448,16 +477,16 @@ Representative regression cases include:
 - Chain Reaction: iTunes metadata and artwork fallback.
 - Unrecognized recordings: single fallback behavior.
 
-The following commands passed on the original
-development machine before the optimization phase:
+Run the following commands after changes:
 
     cargo fmt
     cargo check
     cargo clippy
-    cargo test
 
-These results should be independently verified after
-cloning, accounting for missing local test fixtures.
+Verify CLI changes with cargo run -- --help. The only
+application subcommand should be download. Verify functional
+changes manually; do not assume previous validation results
+apply to the current revision.
 
 ## Known Areas for Improvement
 
@@ -466,10 +495,6 @@ cloning, accounting for missing local test fixtures.
 - Improve error context and error classification.
 - Review regex compilation and reuse.
 - Review module responsibilities and coupling.
-- Investigate retagging behavior when a file already
-  contains a MusicBrainz recording ID.
-- Improve test isolation from local music files.
-- Review artwork-writing failure handling.
 - Verify release build portability.
 
 These are potential improvements, not confirmed defects.
@@ -504,8 +529,10 @@ Identify optimization opportunities and explain their
 practical benefits before implementing substantial
 architectural changes.
 
-Run formatting, compilation, linting, and relevant tests
-after modifications.
+Run formatting, compilation, and linting after modifications.
+Perform relevant manual functional validation. Do not reintroduce
+standalone tagging or permanent diagnostic tests without an
+explicit change in project requirements.
 
 Treat the actual source code as the source of truth if
 this document differs from the implementation.

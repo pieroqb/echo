@@ -1,7 +1,9 @@
 use crate::itunes::NormalizedTrack;
-use anyhow::{Result, ensure};
-use mp4ameta::Tag;
+use anyhow::Result;
+use mp4ameta::{ReadConfig, Tag};
+use regex::Regex;
 use std::path::Path;
+use std::sync::LazyLock;
 use std::time::Duration;
 use unicode_normalization::UnicodeNormalization;
 
@@ -17,7 +19,12 @@ pub struct TrackMetadata {
 
 impl TrackMetadata {
     pub fn read(path: &Path) -> Result<Self> {
-        let tag = Tag::read_from_path(path)?;
+        let config = ReadConfig {
+            read_image_data: false,
+            ..ReadConfig::DEFAULT
+        };
+
+        let tag = Tag::read_with_path(path, &config)?;
 
         let recording_id =
             mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "MusicBrainz Track Id");
@@ -28,22 +35,51 @@ impl TrackMetadata {
             album: tag.album().map(str::to_owned),
             duration: tag.duration(),
             has_artwork: tag.artwork().is_some(),
-            musicbrainz_recording_id: tag.strings_of(&recording_id).next().map(str::to_owned),
+            musicbrainz_recording_id: tag
+                .strings_of(&recording_id)
+                .next()
+                .filter(|id| !id.trim().is_empty())
+                .map(str::to_owned),
         })
     }
 
-    pub fn set_title(path: &Path, title: &str) -> Result<()> {
-        let mut tag = mp4ameta::Tag::read_from_path(path)?;
+    pub fn normalize_metadata(path: &Path, title: &str) -> Result<()> {
+        let mut tag = Tag::read_from_path(path)?;
+        let mut changed = false;
 
-        tag.set_title(title);
+        if tag.title() != Some(title) {
+            tag.set_title(title);
 
-        if let Some(album) = tag.album()
-            && album.to_lowercase() == title.to_lowercase()
-        {
-            tag.set_album(title);
+            if let Some(album) = tag.album() {
+                if album.to_lowercase().nfc().eq(title.to_lowercase().nfc()) {
+                    tag.set_album(title);
+                }
+            }
+
+            changed = true;
         }
 
-        tag.write_to_path(path)?;
+        if let Some(artist) = tag.artist() {
+            let normalized = normalize_artist_separators(artist);
+
+            if normalized != artist {
+                tag.set_artist(normalized);
+                changed = true;
+            }
+        }
+
+        if let Some(album_artist) = tag.album_artist() {
+            let normalized = normalize_artist_separators(album_artist);
+
+            if normalized != album_artist {
+                tag.set_album_artist(normalized);
+                changed = true;
+            }
+        }
+
+        if changed {
+            tag.write_to_path(path)?;
+        }
 
         Ok(())
     }
@@ -78,11 +114,6 @@ impl TrackMetadata {
     }
 
     pub fn apply_artwork(path: &Path, artwork: Vec<u8>) -> Result<()> {
-        ensure!(
-            artwork.starts_with(&[0xFF, 0xD8, 0xFF]),
-            "Artwork is not a JPEG image"
-        );
-
         let mut tag = mp4ameta::Tag::read_from_path(path)?;
 
         tag.set_artwork(mp4ameta::Img::jpeg(artwork));
@@ -92,53 +123,31 @@ impl TrackMetadata {
     }
 
     pub fn apply_single_fallback(path: &Path) -> Result<()> {
-        let mut tag = mp4ameta::Tag::read_from_path(path)?;
+        let mut tag = Tag::read_from_path(path)?;
+        let mut changed = false;
 
-        if tag.album().is_none()
-            && let Some(title) = tag.title().map(str::to_owned)
-        {
-            tag.set_album(title);
+        if tag.album().is_none() {
+            if let Some(title) = tag.title().map(str::to_owned) {
+                tag.set_album(title);
+                changed = true;
+            }
         }
 
         if tag.album_artist().is_none() {
             if let Some(artist) = tag.artist().map(str::to_owned) {
                 tag.set_album_artist(artist);
+                changed = true;
             }
         }
 
         if tag.track_number().is_none() {
             tag.set_track_number(1);
+            changed = true;
         }
 
         if tag.total_tracks().is_none() {
             tag.set_total_tracks(1);
-        }
-
-        tag.write_to_path(path)?;
-
-        Ok(())
-    }
-
-    pub fn normalize_artists(path: &Path) -> Result<()> {
-        let mut tag = mp4ameta::Tag::read_from_path(path)?;
-        let mut changed = false;
-
-        if let Some(artist) = tag.artist() {
-            let normalized = normalize_artist_separators(artist);
-
-            if normalized != artist {
-                tag.set_artist(normalized);
-                changed = true;
-            }
-        }
-
-        if let Some(album_artist) = tag.album_artist() {
-            let normalized = normalize_artist_separators(album_artist);
-
-            if normalized != album_artist {
-                tag.set_album_artist(normalized);
-                changed = true;
-            }
+            changed = true;
         }
 
         if changed {
@@ -173,24 +182,24 @@ pub fn normalize_artist_separators(artist: &str) -> String {
 }
 
 pub fn preserve_title_capitalization(original: &str, matched: &str) -> String {
-    let regex = regex::Regex::new(r"[\p{L}\p{M}\p{N}]+").unwrap();
+    static REGEX: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"[\p{L}\p{M}\p{N}]+").unwrap());
 
-    let original_words: Vec<&str> = regex.find_iter(original).map(|m| m.as_str()).collect();
+    let original_words: Vec<&str> = REGEX.find_iter(original).map(|m| m.as_str()).collect();
 
-    let matched_words: Vec<&str> = regex.find_iter(matched).map(|m| m.as_str()).collect();
+    let matched_words: Vec<&str> = REGEX.find_iter(matched).map(|m| m.as_str()).collect();
 
     if original_words.len() != matched_words.len()
         || !original_words
             .iter()
             .zip(&matched_words)
-            .all(|(a, b)| a.to_lowercase() == b.to_lowercase())
+            .all(|(a, b)| a.to_lowercase().nfc().eq(b.to_lowercase().nfc()))
     {
         return matched.to_owned();
     }
 
     let mut words = original_words.into_iter();
 
-    regex
+    REGEX
         .replace_all(matched, |_: &regex::Captures<'_>| words.next().unwrap())
         .into_owned()
 }
