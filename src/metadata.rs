@@ -50,10 +50,10 @@ impl TrackMetadata {
         if tag.title() != Some(title) {
             tag.set_title(title);
 
-            if let Some(album) = tag.album() {
-                if album.to_lowercase().nfc().eq(title.to_lowercase().nfc()) {
-                    tag.set_album(title);
-                }
+            if let Some(album) = tag.album()
+                && album.to_lowercase().nfc().eq(title.to_lowercase().nfc())
+            {
+                tag.set_album(title);
             }
 
             changed = true;
@@ -126,18 +126,18 @@ impl TrackMetadata {
         let mut tag = Tag::read_from_path(path)?;
         let mut changed = false;
 
-        if tag.album().is_none() {
-            if let Some(title) = tag.title().map(str::to_owned) {
-                tag.set_album(title);
-                changed = true;
-            }
+        if tag.album().is_none()
+            && let Some(title) = tag.title().map(str::to_owned)
+        {
+            tag.set_album(title);
+            changed = true;
         }
 
-        if tag.album_artist().is_none() {
-            if let Some(artist) = tag.artist().map(str::to_owned) {
-                tag.set_album_artist(artist);
-                changed = true;
-            }
+        if tag.album_artist().is_none()
+            && let Some(artist) = tag.artist().map(str::to_owned)
+        {
+            tag.set_album_artist(artist);
+            changed = true;
         }
 
         if tag.track_number().is_none() {
