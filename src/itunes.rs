@@ -16,27 +16,27 @@ pub struct NormalizedTrack {
     pub date: String,
     pub track_number: u32,
     pub track_count: u32,
-    pub duration: Duration,
     pub artwork_url: Option<String>,
-    pub is_single: bool,
+    duration: Duration,
+    is_single: bool,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-pub struct Track {
-    pub track_name: String,
-    pub artist_name: String,
-    pub collection_name: String,
-    pub collection_artist_name: Option<String>,
-    pub release_date: String,
-    pub track_number: u32,
-    pub track_count: u32,
-    pub track_time_millis: u64,
-    pub artwork_url100: Option<String>,
+struct Track {
+    track_name: String,
+    artist_name: String,
+    collection_name: String,
+    collection_artist_name: Option<String>,
+    release_date: String,
+    track_number: u32,
+    track_count: u32,
+    track_time_millis: u64,
+    artwork_url100: Option<String>,
 }
 
 impl Track {
-    pub fn normalize(&self) -> NormalizedTrack {
+    fn normalize(&self) -> NormalizedTrack {
         let (title, featured) = extract_featured(&self.track_name);
 
         let artist = match featured {
@@ -110,7 +110,7 @@ impl ITunes {
         Ok(Self { client })
     }
 
-    pub fn search(&self, artist: &str, title: &str) -> Result<Vec<Track>> {
+    fn search(&self, artist: &str, title: &str) -> Result<Vec<Track>> {
         let term = format!("{artist} {title}");
 
         let response = self
@@ -130,25 +130,26 @@ impl ITunes {
     }
 
     pub fn find_match(&self, metadata: &TrackMetadata) -> Result<Option<NormalizedTrack>> {
-        let mut candidates: Vec<NormalizedTrack> = self
+        let title_key = comparison_key(&metadata.title);
+        let artist_key = comparison_key(&normalize_artist_separators(&metadata.artist));
+
+        let candidate = self
             .search(&metadata.artist, &metadata.title)?
             .iter()
             .map(Track::normalize)
-            .filter(|track| matches(track, metadata))
-            .collect();
+            .filter(|track| matches(track, &title_key, &artist_key, metadata.duration))
+            .min_by(|a, b| {
+                b.is_single
+                    .cmp(&a.is_single)
+                    .then_with(|| a.date.cmp(&b.date))
+                    .then_with(|| {
+                        a.duration
+                            .abs_diff(metadata.duration)
+                            .cmp(&b.duration.abs_diff(metadata.duration))
+                    })
+            });
 
-        candidates.sort_by(|a, b| {
-            b.is_single
-                .cmp(&a.is_single)
-                .then_with(|| a.date.cmp(&b.date))
-                .then_with(|| {
-                    a.duration
-                        .abs_diff(metadata.duration)
-                        .cmp(&b.duration.abs_diff(metadata.duration))
-                })
-        });
-
-        Ok(candidates.into_iter().next())
+        Ok(candidate)
     }
 
     pub fn fetch_artwork(&self, url: &str) -> Result<Vec<u8>> {
@@ -168,9 +169,8 @@ fn comparison_key(value: &str) -> String {
     value.trim().to_lowercase().nfc().collect()
 }
 
-fn matches(track: &NormalizedTrack, metadata: &TrackMetadata) -> bool {
-    comparison_key(&track.title) == comparison_key(&metadata.title)
-        && comparison_key(&normalize_artist_separators(&track.artist))
-            == comparison_key(&normalize_artist_separators(&metadata.artist))
-        && track.duration.abs_diff(metadata.duration) <= Duration::from_secs(3)
+fn matches(track: &NormalizedTrack, title_key: &str, artist_key: &str, duration: Duration) -> bool {
+    comparison_key(&track.title) == title_key
+        && comparison_key(&normalize_artist_separators(&track.artist)) == artist_key
+        && track.duration.abs_diff(duration) <= Duration::from_secs(3)
 }
