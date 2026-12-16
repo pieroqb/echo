@@ -39,6 +39,7 @@ impl Picard {
         let path = path.canonicalize()?;
 
         let status = Command::new(&self.executable)
+            .env("QT_QPA_PLATFORM", "offscreen")
             .arg("-s")
             .arg("-M")
             .arg(&path)
