@@ -265,6 +265,23 @@ fn valid_match(original: &TrackMetadata, candidate: &TrackMetadata) -> bool {
         return false;
     }
 
+    if candidate.is_compilation {
+        println!(
+            "Rejected compilation: {}",
+            candidate.album.as_deref().unwrap_or("Unknown")
+        );
+
+        return false;
+    }
+
+    if candidate.album.as_deref().is_none_or(|album| {
+        album.trim().is_empty() || album.trim().eq_ignore_ascii_case("[standalone recordings]")
+    }) {
+        println!("Rejected match: no valid release");
+
+        return false;
+    }
+
     if !original.matches_recording(candidate) {
         println!("Rejected match: {} - {}", candidate.artist, candidate.title);
 

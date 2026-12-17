@@ -14,6 +14,7 @@ pub struct TrackMetadata {
     pub album: Option<String>,
     pub duration: Duration,
     pub has_artwork: bool,
+    pub is_compilation: bool,
     pub musicbrainz_recording_id: Option<String>,
 }
 
@@ -29,12 +30,18 @@ impl TrackMetadata {
         let recording_id =
             mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "MusicBrainz Track Id");
 
+        let album_type =
+            mp4ameta::FreeformIdent::new_static("com.apple.iTunes", "MusicBrainz Album Type");
+
         Ok(Self {
             title: tag.title().unwrap_or_default().to_owned(),
             artist: tag.artist().unwrap_or_default().to_owned(),
             album: tag.album().map(str::to_owned),
             duration: tag.duration(),
             has_artwork: tag.artwork().is_some(),
+            is_compilation: tag
+                .strings_of(&album_type)
+                .any(|value| value.trim().eq_ignore_ascii_case("compilation")),
             musicbrainz_recording_id: tag
                 .strings_of(&recording_id)
                 .next()

@@ -225,7 +225,11 @@ fn comparison_key(value: &str) -> String {
 }
 
 fn matches(track: &NormalizedTrack, title_key: &str, artist_key: &str, duration: Duration) -> bool {
-    comparison_key(&track.title) == title_key
+    !track
+        .album_artist
+        .trim()
+        .eq_ignore_ascii_case("Various Artists")
+        && comparison_key(&track.title) == title_key
         && comparison_key(&normalize_artist_separators(&track.artist)) == artist_key
         && track.duration.abs_diff(duration) <= Duration::from_secs(5)
 }
