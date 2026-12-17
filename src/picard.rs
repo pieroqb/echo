@@ -43,7 +43,14 @@ impl Picard {
             .arg("-s")
             .arg("-M")
             .arg(&path)
-            .args(["-e", method.command(), "-e", "SAVE_MATCHED", "-e", "QUIT"])
+            .args([
+                "-e",
+                method.command(),
+                "-e",
+                "SAVE_MATCHED",
+                "-e",
+                "QUIT force",
+            ])
             .status()
             .context("Failed to execute Picard")?;
 

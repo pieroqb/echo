@@ -84,6 +84,14 @@ impl TrackMetadata {
         Ok(())
     }
 
+    pub fn matches_recording(&self, candidate: &Self) -> bool {
+        !self.title.trim().is_empty()
+            && !self.artist.trim().is_empty()
+            && comparison_key(&self.title) == comparison_key(&candidate.title)
+            && comparison_key(&normalize_artist_separators(&self.artist))
+                == comparison_key(&normalize_artist_separators(&candidate.artist))
+    }
+
     pub fn apply_itunes(path: &Path, track: &NormalizedTrack) -> Result<()> {
         let mut tag = mp4ameta::Tag::read_from_path(path)?;
 
@@ -156,6 +164,23 @@ impl TrackMetadata {
 
         Ok(())
     }
+
+    pub fn force_itunes(path: &Path, track: &NormalizedTrack, artwork: Vec<u8>) -> Result<()> {
+        let mut tag = Tag::default();
+
+        tag.set_title(&track.title);
+        tag.set_artist(normalize_artist_separators(&track.artist));
+        tag.set_album(&track.album);
+        tag.set_album_artist(normalize_artist_separators(&track.album_artist));
+        tag.set_year(&track.date);
+        tag.set_track_number(u16::try_from(track.track_number)?);
+        tag.set_total_tracks(u16::try_from(track.track_count)?);
+        tag.set_artwork(mp4ameta::Img::jpeg(artwork));
+
+        tag.write_to_path(path)?;
+
+        Ok(())
+    }
 }
 
 fn preserve_capitalization(original: Option<&str>, replacement: &str) -> String {
@@ -170,15 +195,6 @@ fn preserve_capitalization(original: Option<&str>, replacement: &str) -> String 
     }
 
     replacement.nfc().collect()
-}
-
-pub fn normalize_artist_separators(artist: &str) -> String {
-    match artist.rsplit_once(" x ") {
-        Some((artists, last)) => {
-            format!("{} & {}", artists.replace(" x ", ", "), last)
-        }
-        None => artist.to_owned(),
-    }
 }
 
 pub fn preserve_title_capitalization(original: &str, matched: &str) -> String {
@@ -202,4 +218,21 @@ pub fn preserve_title_capitalization(original: &str, matched: &str) -> String {
     REGEX
         .replace_all(matched, |_: &regex::Captures<'_>| words.next().unwrap())
         .into_owned()
+}
+
+pub fn normalize_artist_separators(artist: &str) -> String {
+    match artist.rsplit_once(" x ") {
+        Some((artists, last)) => {
+            format!("{} & {}", artists.replace(" x ", ", "), last)
+        }
+        None => artist.to_owned(),
+    }
+}
+
+fn comparison_key(value: &str) -> String {
+    value
+        .nfkc()
+        .flat_map(char::to_lowercase)
+        .filter(|c| c.is_alphanumeric())
+        .collect()
 }

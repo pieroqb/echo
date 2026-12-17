@@ -1,5 +1,5 @@
 use crate::metadata::{TrackMetadata, normalize_artist_separators};
-use anyhow::Result;
+use anyhow::{Context, Result, ensure};
 use regex::Regex;
 use reqwest::blocking::Client;
 use serde::Deserialize;
@@ -24,6 +24,7 @@ pub struct NormalizedTrack {
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
 struct Track {
+    track_id: u64,
     track_name: String,
     artist_name: String,
     collection_name: String,
@@ -119,7 +120,7 @@ impl ITunes {
             .query(&[
                 ("term", term.as_str()),
                 ("entity", "song"),
-                ("country", "PE"),
+                ("country", "US"),
                 ("limit", "25"),
             ])
             .send()?
@@ -137,6 +138,15 @@ impl ITunes {
             .search(&metadata.artist, &metadata.title)?
             .iter()
             .map(Track::normalize)
+            .inspect(|track| {
+                println!(
+                    "iTunes candidate: {} | {} | {} | {:.2}s",
+                    track.title,
+                    track.artist,
+                    track.album,
+                    track.duration.as_secs_f64()
+                );
+            })
             .filter(|track| matches(track, &title_key, &artist_key, metadata.duration))
             .min_by(|a, b| {
                 b.is_single
@@ -163,6 +173,51 @@ impl ITunes {
 
         Ok(artwork)
     }
+
+    pub fn lookup(&self, url: &str) -> Result<NormalizedTrack> {
+        let url = reqwest::Url::parse(url).context("Invalid Apple Music URL")?;
+
+        ensure!(
+            url.scheme() == "https" && url.host_str() == Some("music.apple.com"),
+            "Expected an Apple Music URL"
+        );
+
+        let segments: Vec<&str> = url
+            .path_segments()
+            .context("Invalid Apple Music URL path")?
+            .collect();
+
+        ensure!(
+            segments.len() == 4 && segments[1] == "song",
+            "Expected a direct Apple Music song URL"
+        );
+
+        let country = segments[0].to_uppercase();
+
+        ensure!(
+            country.len() == 2 && country.bytes().all(|b| b.is_ascii_alphabetic()),
+            "Invalid Apple Music storefront"
+        );
+
+        let track_id: u64 = segments[3]
+            .parse()
+            .context("Invalid Apple Music track ID")?;
+
+        let response = self
+            .client
+            .get("https://itunes.apple.com/lookup")
+            .query(&[("id", track_id.to_string()), ("country", country)])
+            .send()?
+            .error_for_status()?
+            .json::<SearchResponse>()?;
+
+        response
+            .results
+            .iter()
+            .find(|track| track.track_id == track_id)
+            .map(Track::normalize)
+            .context("Apple Music track not found")
+    }
 }
 
 fn comparison_key(value: &str) -> String {
@@ -172,5 +227,5 @@ fn comparison_key(value: &str) -> String {
 fn matches(track: &NormalizedTrack, title_key: &str, artist_key: &str, duration: Duration) -> bool {
     comparison_key(&track.title) == title_key
         && comparison_key(&normalize_artist_separators(&track.artist)) == artist_key
-        && track.duration.abs_diff(duration) <= Duration::from_secs(3)
+        && track.duration.abs_diff(duration) <= Duration::from_secs(5)
 }

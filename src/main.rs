@@ -31,6 +31,15 @@ enum Commands {
         /// URL of the audio source
         url: String,
     },
+
+    /// Force metadata and artwork from an Apple Music song
+    ForceTag {
+        /// Filename within the Music folder
+        filename: String,
+
+        /// Direct Apple Music song URL
+        url: String,
+    },
 }
 fn main() -> Result<()> {
     let started = Instant::now();
@@ -53,6 +62,13 @@ fn main() -> Result<()> {
 
             tag(&path, &root)?;
         }
+        Commands::ForceTag { filename, url } => {
+            let path = root.join("Music").join(filename);
+
+            ensure!(path.is_file(), "Music file not found: {}", path.display());
+
+            force_tag(&path, &url)?;
+        }
     }
 
     println!("\nCompleted in {:.2}s", started.elapsed().as_secs_f64());
@@ -68,14 +84,20 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
     let picard = Picard::new(root.join("MusicBrainz-Picard-3.0.6.exe"))?;
 
     let started = Instant::now();
+
+    // Preserve all original tags, including artwork.
+    let original_tag = mp4ameta::Tag::read_from_path(path)?;
+
     let mut method = "MusicBrainz Lookup";
 
     picard.tag(path, MatchMethod::Lookup)?;
 
     let mut after = TrackMetadata::read(path)?;
 
-    if after.musicbrainz_recording_id.is_none() {
-        println!("Lookup found no match. Trying Scan...");
+    if !valid_match(&before, &after) {
+        println!("No valid Lookup match. Trying Scan...");
+
+        original_tag.write_to_path(path)?;
 
         method = "MusicBrainz Scan";
 
@@ -84,10 +106,12 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
         after = TrackMetadata::read(path)?;
     }
 
-    if after.musicbrainz_recording_id.is_none() {
-        println!("Scan found no match. Trying iTunes...");
+    if !valid_match(&before, &after) {
+        println!("No valid Scan match. Trying iTunes...");
 
-        if try_itunes(path, &after)? {
+        original_tag.write_to_path(path)?;
+
+        if try_itunes(path, &before)? {
             method = "iTunes";
         } else {
             method = "Single fallback";
@@ -122,6 +146,47 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
         "Audio duration changed unexpectedly"
     );
 
+    finish_tagging(path, &after)
+}
+
+fn force_tag(path: &Path, url: &str) -> Result<()> {
+    let before = TrackMetadata::read(path)?;
+
+    println!("Force tagging: {}", before.title);
+
+    let itunes = ITunes::new()?;
+    let track = itunes.lookup(url)?;
+
+    println!("Selected: {} - {}", track.artist, track.title);
+    println!("Album: {}", track.album);
+
+    let artwork_url = track
+        .artwork_url
+        .as_deref()
+        .context("Selected track has no artwork")?;
+
+    let artwork = itunes.fetch_artwork(artwork_url)?;
+
+    ensure!(
+        artwork.starts_with(&[0xFF, 0xD8, 0xFF]),
+        "Invalid artwork JPEG signature"
+    );
+
+    TrackMetadata::force_itunes(path, &track, artwork)?;
+
+    let after = TrackMetadata::read(path)?;
+
+    ensure!(
+        before.duration == after.duration,
+        "Audio duration changed unexpectedly"
+    );
+
+    println!("Metadata and artwork replaced successfully.");
+
+    finish_tagging(path, &after)
+}
+
+fn finish_tagging(path: &Path, after: &TrackMetadata) -> Result<()> {
     let final_path = filename::rename(path, &after.title)?;
     let seconds = after.duration.as_secs();
     let display_path = final_path.to_string_lossy();
@@ -193,6 +258,20 @@ fn try_itunes(path: &Path, metadata: &TrackMetadata) -> Result<bool> {
     }
 
     Ok(true)
+}
+
+fn valid_match(original: &TrackMetadata, candidate: &TrackMetadata) -> bool {
+    if candidate.musicbrainz_recording_id.is_none() {
+        return false;
+    }
+
+    if !original.matches_recording(candidate) {
+        println!("Rejected match: {} - {}", candidate.artist, candidate.title);
+
+        return false;
+    }
+
+    true
 }
 
 fn app_dir() -> Result<PathBuf> {
