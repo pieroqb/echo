@@ -136,32 +136,41 @@ impl ITunes {
         let title_key = comparison_key(&metadata.title);
         let artist_key = comparison_key(&artist);
 
-        let candidate = self
+        let candidates: Vec<NormalizedTrack> = self
             .search(&artist, &metadata.title)?
             .iter()
             .map(Track::normalize)
-            .inspect(|track| {
-                println!(
-                    "iTunes candidate: {} | {} | {} | {:.2}s",
-                    track.title,
-                    track.artist,
-                    track.album,
-                    track.duration.as_secs_f64()
-                );
-            })
-            .filter(|track| matches(track, &title_key, &artist_key, metadata.duration))
-            .min_by(|a, b| {
-                b.is_single
-                    .cmp(&a.is_single)
-                    .then_with(|| a.date.cmp(&b.date))
-                    .then_with(|| {
-                        a.duration
-                            .abs_diff(metadata.duration)
-                            .cmp(&b.duration.abs_diff(metadata.duration))
-                    })
-            });
+            .collect();
 
-        Ok(candidate)
+        let select_best = |order_independent: bool| {
+            candidates
+                .iter()
+                .enumerate()
+                .filter(|(_, track)| {
+                    matches(
+                        track,
+                        &title_key,
+                        &artist_key,
+                        metadata.duration,
+                        order_independent,
+                    )
+                })
+                .min_by(|(_, a), (_, b)| {
+                    b.is_single
+                        .cmp(&a.is_single)
+                        .then_with(|| a.date.cmp(&b.date))
+                        .then_with(|| {
+                            a.duration
+                                .abs_diff(metadata.duration)
+                                .cmp(&b.duration.abs_diff(metadata.duration))
+                        })
+                })
+                .map(|(index, _)| index)
+        };
+
+        let selected = select_best(false).or_else(|| select_best(true));
+
+        Ok(selected.and_then(|index| candidates.into_iter().nth(index)))
     }
 
     pub fn fetch_artwork(&self, url: &str) -> Result<Vec<u8>> {
@@ -226,12 +235,38 @@ fn comparison_key(value: &str) -> String {
     value.trim().to_lowercase().nfc().collect()
 }
 
-fn matches(track: &NormalizedTrack, title_key: &str, artist_key: &str, duration: Duration) -> bool {
+fn artist_comparison_key(value: &str) -> Vec<String> {
+    let mut artists: Vec<String> = value
+        .split(" & ")
+        .flat_map(|artist| artist.split(", "))
+        .map(comparison_key)
+        .collect();
+
+    artists.sort_unstable();
+
+    artists
+}
+
+fn matches(
+    track: &NormalizedTrack,
+    title_key: &str,
+    artist_key: &str,
+    duration: Duration,
+    order_independent: bool,
+) -> bool {
+    let candidate_artist = comparison_key(&normalize_artist_separators(&track.artist));
+
+    let artist_matches = if order_independent {
+        artist_comparison_key(&candidate_artist) == artist_comparison_key(artist_key)
+    } else {
+        candidate_artist == artist_key
+    };
+
     !track
         .album_artist
         .trim()
         .eq_ignore_ascii_case("Various Artists")
         && comparison_key(&track.title) == title_key
-        && comparison_key(&normalize_artist_separators(&track.artist)) == artist_key
+        && artist_matches
         && track.duration.abs_diff(duration) <= Duration::from_secs(5)
 }
