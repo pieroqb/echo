@@ -2,3 +2,4 @@
 *.dll
 /target/
 /Music/
+/MusicBrainz-Picard/Cache/
