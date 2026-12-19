@@ -85,17 +85,26 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
 
     let started = Instant::now();
 
-    // Preserve all original tags, including artwork.
     let original_tag = mp4ameta::Tag::read_from_path(path)?;
+    let mut partial_match = None;
 
     let mut method = "MusicBrainz Lookup";
 
     picard.tag(path, MatchMethod::Lookup)?;
 
     let mut after = TrackMetadata::read(path)?;
+    let mut complete = valid_match(&before, &after);
 
-    if !valid_match(&before, &after) {
-        println!("No valid Lookup match. Trying Scan...");
+    if complete && !after.has_artwork {
+        println!("Lookup matched metadata but found no artwork.");
+
+        partial_match = Some((mp4ameta::Tag::read_from_path(path)?, method));
+
+        complete = false;
+    }
+
+    if !complete {
+        println!("No complete Lookup match. Trying Scan...");
 
         original_tag.write_to_path(path)?;
 
@@ -104,16 +113,41 @@ fn tag(path: &Path, root: &Path) -> Result<()> {
         picard.tag(path, MatchMethod::Scan)?;
 
         after = TrackMetadata::read(path)?;
+        complete = valid_match(&before, &after);
+
+        if complete && !after.has_artwork {
+            println!("Scan matched metadata but found no artwork.");
+
+            if partial_match.is_none() {
+                partial_match = Some((mp4ameta::Tag::read_from_path(path)?, method));
+            }
+
+            complete = false;
+        }
     }
 
-    if !valid_match(&before, &after) {
-        println!("No valid Scan match. Trying iTunes...");
+    if !complete {
+        println!("No complete Scan match. Trying iTunes...");
 
         original_tag.write_to_path(path)?;
 
-        if try_itunes(path, &before)? {
+        let itunes_matched = try_itunes(path, &before)?;
+
+        after = TrackMetadata::read(path)?;
+
+        if itunes_matched && after.has_artwork {
+            method = "iTunes";
+        } else if let Some((tag, matched_method)) = partial_match {
+            println!("Restoring valid MusicBrainz metadata without artwork.");
+
+            tag.write_to_path(path)?;
+
+            method = matched_method;
+        } else if itunes_matched {
             method = "iTunes";
         } else {
+            original_tag.write_to_path(path)?;
+
             method = "Single fallback";
 
             TrackMetadata::apply_single_fallback(path)?;

@@ -131,11 +131,13 @@ impl ITunes {
     }
 
     pub fn find_match(&self, metadata: &TrackMetadata) -> Result<Option<NormalizedTrack>> {
+        let artist = normalize_artist_separators(&metadata.artist);
+
         let title_key = comparison_key(&metadata.title);
-        let artist_key = comparison_key(&normalize_artist_separators(&metadata.artist));
+        let artist_key = comparison_key(&artist);
 
         let candidate = self
-            .search(&metadata.artist, &metadata.title)?
+            .search(&artist, &metadata.title)?
             .iter()
             .map(Track::normalize)
             .inspect(|track| {
